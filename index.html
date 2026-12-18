@@ -47,6 +47,9 @@
   .hint{height:30px;margin-top:16px;font-size:19px;font-weight:600;color:var(--dim)}
   .state-off .hint{color:var(--off)} .state-ok .hint{color:var(--ok)}
   .cents{direction:ltr;font-size:14px;color:var(--dim);font-variant-numeric:tabular-nums;height:20px;margin-top:2px}
+  .lvlwrap{direction:ltr;width:100%;max-width:520px;height:4px;background:var(--line);border-radius:2px;margin-top:14px;overflow:hidden}
+  .lvl{height:100%;width:0;background:var(--dim);border-radius:2px;transition:width .08s linear}
+  .status{min-height:20px;margin-top:8px;font-size:14px;color:var(--off);text-align:center;padding:0 12px}
   .strings{direction:ltr;display:grid;grid-template-columns:repeat(6,1fr);gap:8px;width:100%;max-width:520px;margin:0 auto}
   .strings button{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:14px;
     padding:12px 0 10px;font-family:inherit;font-size:20px;font-weight:600;position:relative}
@@ -80,6 +83,8 @@
     <div class="labels"><span>נמוך ♭</span><span>גבוה ♯</span></div>
     <div class="hint" id="hint">נגן מיתר</div>
     <div class="cents" id="cents"></div>
+    <div class="lvlwrap"><div class="lvl" id="lvl"></div></div>
+    <div class="status" id="status"></div>
   </main>
 
   <div class="strings" id="strings"></div>
@@ -109,7 +114,7 @@ function detectPitch(buf,sr){
   const N=buf.length;
   let rms=0;
   for(let i=0;i<N;i++) rms+=buf[i]*buf[i];
-  if(Math.sqrt(rms/N)<0.008) return -1;
+  if(Math.sqrt(rms/N)<0.0025) return -1;
   const maxLag=Math.min(Math.floor(sr/55),N>>1), minLag=Math.max(2,Math.floor(sr/1400));
   const W=N-maxLag;
   const d=new Float32Array(maxLag+1);
@@ -212,24 +217,40 @@ function show(freq){
   }
 }
 
-let ctx, analyser, buf, lastRun=0;
+let ctx, analyser, buf, lastRun=0, started=0, peak=0, heardAny=false;
 function loop(ts){
   requestAnimationFrame(loop);
   if(!analyser || ts-lastRun<45) return;
   lastRun=ts;
   analyser.getFloatTimeDomainData(buf);
+  let s=0; for(let i=0;i<buf.length;i+=4) s+=buf[i]*buf[i];
+  const rms=Math.sqrt(s/(buf.length/4));
+  peak=Math.max(rms,peak*0.9);
+  if(rms>0.0005) heardAny=true;
+  $('lvl').style.width=Math.min(100,Math.sqrt(peak)*220)+'%';
+  const st=$('status');
+  if(ctx.state!=='running') st.textContent='השמע מושהה. הקש על המסך כדי להפעיל';
+  else if(!heardAny && performance.now()-started>3000) st.textContent='לא מגיע אות מהמיקרופון. אם יש שיחה פעילה בטלפון, נתק אותה ונסה שוב';
+  else st.textContent='';
   show(detectPitch(buf,ctx.sampleRate));
 }
+function wake(){ if(ctx && ctx.state!=='running') ctx.resume(); }
+document.addEventListener('touchend',wake);
+document.addEventListener('click',wake);
 async function start(){
   const msg=$('msg');
   try{
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) throw new Error('nosupport');
     ctx=new (window.AudioContext||window.webkitAudioContext)();
+    ctx.resume();
     const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
-    await ctx.resume();
+    ctx.resume();
     analyser=ctx.createAnalyser(); analyser.fftSize=4096;
     ctx.createMediaStreamSource(stream).connect(analyser);
+    const mute=ctx.createGain(); mute.gain.value=0;
+    analyser.connect(mute); mute.connect(ctx.destination);
     buf=new Float32Array(analyser.fftSize);
+    started=performance.now();
     $('overlay').classList.add('hidden');
     try{ if(navigator.wakeLock) await navigator.wakeLock.request('screen'); }catch(e){}
     requestAnimationFrame(loop);
